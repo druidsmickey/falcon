@@ -506,41 +506,39 @@ app.post('/api/bets', async (req, res) => {
       return res.status(400).json({ error: checked.error });
     }
 
-    if (req.body?.clientRequestId) {
-      const existing = await Bets.findOne({ clientRequestId: req.body.clientRequestId }).lean();
-      if (existing) {
-        await logSyncEvent(req, {
-          operation: 'create-bet',
-          status: 'duplicate',
-          clientRequestId: req.body.clientRequestId,
-          meetingName: req.body.meetingName,
-          message: 'Duplicate offline bet ignored',
-          payloadSummary: {
-            raceNum: req.body.raceNum,
-            horseNum: req.body.horseNum,
-            clientName: req.body.clientName
-          }
-        });
-        return res.json({ success: true, bet: existing, duplicate: true });
+    // The database is far away (every round trip is 150 ms or more), so the bet is saved straight away: a bet that was
+    // sent before is caught by the unique request id, and the audit line is written after the answer has gone out.
+    const summary = { raceNum: req.body?.raceNum, horseNum: req.body?.horseNum, clientName: req.body?.clientName };
+    let savedBet;
+    try {
+      savedBet = await new Bets(checked.value).save();
+    } catch (error) {
+      if (error.code === 11000 && req.body?.clientRequestId) {
+        const existing = await Bets.findOne({ clientRequestId: req.body.clientRequestId }).lean();
+        if (existing) {
+          logSyncEvent(req, {
+            operation: 'create-bet',
+            status: 'duplicate',
+            clientRequestId: req.body.clientRequestId,
+            meetingName: req.body.meetingName,
+            message: 'Duplicate offline bet ignored',
+            payloadSummary: summary
+          });
+          return res.json({ success: true, bet: existing, duplicate: true });
+        }
       }
+      throw error;
     }
-
-    const bet = new Bets(checked.value);
-    const savedBet = await bet.save();
     cacheInvalidate('bets:', 'recent-clients');
 
     if (req.body?.clientRequestId) {
-      await logSyncEvent(req, {
+      logSyncEvent(req, {
         operation: 'create-bet',
         status: 'synced',
         clientRequestId: req.body.clientRequestId,
         meetingName: req.body.meetingName,
         message: 'Offline bet synced',
-        payloadSummary: {
-          raceNum: req.body.raceNum,
-          horseNum: req.body.horseNum,
-          clientName: req.body.clientName
-        }
+        payloadSummary: summary
       });
     }
 
