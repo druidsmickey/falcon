@@ -31,6 +31,20 @@ function emptyContext() {
 const number = text => Number(String(text).replace(/,/g, ''));
 
 /**
+ * What phones put into a message that the eye does not see: invisible direction marks (WhatsApp adds them at the start of
+ * a message or a line), non-breaking spaces, other kinds of line break, and digits of other alphabets. They are turned into
+ * plain text before the message is read, or "r1" with a mark in front of it is not a race any more.
+ */
+function cleanText(text) {
+  return String(text || '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]/g, '')
+    .replace(/[\u00a0\u2007\u2009\u202f\u3000]/g, ' ')
+    .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, d => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\r\n|\r|\u2028|\u2029|\u0085|\u000b|\u000c/g, '\n');
+}
+
+/**
  * Reads an odds list. Two styles are used:
  *   r1            race 1           1          race 1
  *   1 1500        horse, odds      2000       odds of horse 1, then of horse 2 ...
@@ -39,16 +53,22 @@ const number = text => Number(String(text).replace(/,/g, ''));
  * Returns null if the text is not an odds list.
  */
 function parseOddsList(text, { own = false } = {}) {
-  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  // bold marks and a full stop or colon at the end of a line are no part of a list: "*r1*", "r1:", "1 300."
+  const lines = cleanText(text).split('\n')
+    .map(l => l.replace(/[*_~`]/g, '').replace(/\s+[.,;:]*$|[.,;:]+$/g, '').trim())
+    .filter(Boolean);
+  // a title above the list: "Odds"
+  if (lines.length > 1 && /^(odds|prices?|price list|list)$/i.test(lines[0])) lines.shift();
   if (lines.length < 2) return null;
 
-  // the race number alone on the first line, with or without an r: "r5" or "5"
-  const header = /^(r\s*)?(\d+)$/i.exec(lines[0]);
+  // the race number alone on the first line, with or without an r or the word race: "r5", "race 5" or "5"
+  const header = /^(r(?:ace)?\s*)?(\d+)$/i.exec(lines[0]);
   if (!header) return null;
   const hasR = !!header[1];
   const raceNum = Number(header[2]);
   if (raceNum < 1 || raceNum > MAX_RACE) return null;
-  const rest = lines.slice(1).map(l => l.replace(/,/g, ''));
+  // "1 300", "1-300", "1:300" and "1=300" say the same
+  const rest = lines.slice(1).map(l => l.replace(/,/g, '').replace(/^(\d+)\s*[-:=]\s*(\d)/, '$1 $2'));
 
   // horse and odds on each line: "1 200"
   if (rest.every(l => /^\d+\s+\d+(?:\.\d+)?$/.test(l))) {
@@ -430,7 +450,8 @@ function joinTwoLineBets(lines) {
  * is only a number, and a line with more than four figures.
  */
 function parseBetMessage(text, context = emptyContext()) {
-  const rawLines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  text = cleanText(text);
+  const rawLines = text.split('\n').map(l => l.trim()).filter(Boolean);
   if (looksLikeNumbers(rawLines, text)) return [];
 
   const results = [];
