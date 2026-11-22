@@ -12,6 +12,10 @@ const WhatsappAi = require('../models/whatsappAi');
 const { AiReader, PRESETS, MAX_LINES } = require('./aiReader');
 const WhatsappCorrection = require('../models/whatsappCorrection');
 const { learn, readingOf, savedReading, differs } = require('./corrections');
+const { createMemo } = require('./memo');
+
+// not in the tests: they change the database between one test and the next
+const memo = createMemo({ enabled: process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT });
 
 /**
  * A name for a message that is the same every time the message is announced. WhatsApp's own id is used when the
@@ -34,7 +38,8 @@ const requestIdFor = key => 'wa-' + crypto.createHash('sha1').update(key).digest
 const digitsOf = id => String(id || '').split('@')[0].replace(/\D/g, '');
 
 /** The horses of the selected meeting, so that a bet can name its horse. */
-async function selectedHorses() {
+const selectedHorses = () => memo.get('horses', 15000, selectedHorsesFresh);
+async function selectedHorsesFresh() {
   const race = await Init.findOne({ selected: true }).lean();
   if (!race) return [];
   const rows = await Params.find({ meetingName: race.meetingName }).select('raceNum horseNum horseName').lean();
@@ -44,7 +49,8 @@ async function selectedHorses() {
 // ---------------------------------------------------------------- the AI that gives a second opinion
 
 /** The settings of the AI: what was saved in the app, else the server's environment (AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_ENABLED). */
-async function loadAiSettings() {
+const loadAiSettings = () => memo.get('ai', 10000, loadAiSettingsFresh);
+async function loadAiSettingsFresh() {
   const doc = await WhatsappAi.findOne({ key: 'main' }).lean();
   const env = process.env;
   const preset = (doc && doc.preset) || 'gemini';
@@ -68,8 +74,10 @@ const setAiReader = reader => { ai = reader; };
 
 /** Whether messages are read at all: the person switches it off after a racing day. */
 async function isReading() {
-  const doc = await WhatsappAi.findOne({ key: 'main' }).select('reading').lean();
-  return !doc || doc.reading !== false;
+  return memo.get('reading', 10000, async () => {
+    const doc = await WhatsappAi.findOne({ key: 'main' }).select('reading').lean();
+    return !doc || doc.reading !== false;
+  });
 }
 
 /** What the app may see of the AI settings: never the key itself. */
@@ -145,6 +153,7 @@ async function saveAiSettings(body) {
   if (typeof input.apiKey === 'string' && input.apiKey.trim()) changes.apiKey = input.apiKey.trim().slice(0, 500);
   if (input.clearKey === true) changes.apiKey = '';
   await WhatsappAi.updateOne({ key: 'main' }, { $set: changes, $setOnInsert: { key: 'main' } }, { upsert: true });
+  memo.forget('ai', 'reading'); // the new settings count at once
   return getAiSettings();
 }
 
@@ -241,7 +250,7 @@ async function withAiSecondOpinion(parsed, context) {
 
 /** The race that is running (from the latest odds list) and the horses of the meeting. */
 async function currentContext() {
-  const [latest, horses] = await Promise.all([WhatsappOdds.findOne().sort({ sentAt: -1 }).lean(), selectedHorses()]);
+  const [latest, horses] = await Promise.all([memo.get('odds', 10000, () => WhatsappOdds.findOne().sort({ sentAt: -1 }).lean()), selectedHorses()]);
   return { raceNum: latest ? latest.raceNum : null, runners: latest ? latest.runners : null, horses };
 }
 
@@ -299,13 +308,13 @@ async function moreIds(message) {
 /** The saved contact that one of the ids belongs to (listened to or not), or null. */
 async function findContact(candidates) {
   if (candidates.length === 0) return null;
-  const exact = await WhatsappContact.findOne({ number: { $in: candidates } });
+  const contacts = await memo.get('contacts', 10000, () => WhatsappContact.find().lean());
+  const exact = contacts.find(c => candidates.includes(c.number));
   if (exact) return exact;
   // the same person written another way (with or without the @c.us part)
   const digits = candidates.map(digitsOf).filter(d => d.length >= 6);
   if (digits.length === 0) return null;
-  const all = await WhatsappContact.find();
-  return all.find(c => digits.includes(digitsOf(c.number))) || null;
+  return contacts.find(c => digits.includes(digitsOf(c.number))) || null;
 }
 
 // What the server did with the latest messages, so that a message that did not arrive can be explained
@@ -451,13 +460,12 @@ async function handleIncoming(message) {
   }
 
   // a message that is already in the inbox (the fallback finds it again after a restart) is not read, or paid for, twice
-  if (await WhatsappInbox.exists({ messageId })) {
+  mark(message, 'reading the message');
+  const [already, context] = await Promise.all([WhatsappInbox.exists({ messageId }), currentContext()]);
+  if (already) {
     mark(message, 'done: already in the inbox');
     return 0;
   }
-
-  mark(message, 'reading the message');
-  const context = await currentContext();
   const read = parseBetMessage(message.body, context);
   // what is still not a bet after the AI had its look (too much unknown: no horse, no race, no amount...) is left out
   const parsed = (await withAiSecondOpinion(read, context)).filter(looksLikeBet);
@@ -522,6 +530,7 @@ async function handleOwn(message) {
     { $setOnInsert: { messageId, raceNum: list.raceNum, runners: list.runners, odds: list.odds, style: list.style, sentAt: sentAtOf(message) } },
     { upsert: true }
   );
+  memo.forget('odds'); // the new list sets the race at once
   return !!result.upsertedCount;
 }
 
@@ -735,6 +744,7 @@ async function updateContact(id, { nickname, listen }) {
     changes.listen = listen;
   }
   const contact = await WhatsappContact.findByIdAndUpdate(id, { $set: changes }, { new: true });
+  memo.forget('contacts'); // a contact that was just ticked is listened to at once
   if (!contact) return null;
 
   if (changes.nickname !== undefined) {
