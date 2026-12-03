@@ -408,6 +408,27 @@ function parseLine(line, context) {
 /** A line that is only a number: "200", "5k". It cannot say which horse, so it is never a bet. */
 const isBareNumber = line => /^\d+(?:\.\d+)?k?$/i.test(line.replace(/,/g, '').trim());
 
+// "3. BABYLON 2100": the horse number, its name and its price
+const NAMED_PRICE = /^(\d{1,2})\s*[.)\-:]?\s*([a-z][a-z0-9' .&-]*?)\s+(\d[\d,]*(?:\.\d+)?)$/i;
+
+/**
+ * A price list written with the horse names: several lines of number, name and one figure, where the numbers run 1, 2, 3 ...
+ * (and start again at 1 for the next race, with a "Race 2" line or none between). Bets never come in that order, so it is a
+ * list of prices and not bets. A few other lines (the race headings) are allowed.
+ */
+function isNamedPriceList(lines) {
+  const found = lines.map(l => NAMED_PRICE.exec(l.replace(/[*_~`]/g, '').trim()));
+  const matched = found.filter(Boolean);
+  if (matched.length < 4 || matched.length * 10 < lines.length * 7) return false;
+  let last = 0;
+  for (const m of matched) {
+    const horse = Number(m[1]);
+    if (horse !== last + 1 && horse !== 1) return false;
+    last = horse;
+  }
+  return true;
+}
+
 /**
  * Whether a message is a column or a pile of numbers (somebody's odds, results, a list) and not bets:
  *   - an odds list in either of the styles of parseOddsList
@@ -416,6 +437,7 @@ const isBareNumber = line => /^\d+(?:\.\d+)?k?$/i.test(line.replace(/,/g, '').tr
 function looksLikeNumbers(lines, text) {
   // an odds list is not a bet whoever sends it, even a short one ("5" and "1 200")
   if (parseOddsList(text, { own: true })) return true;
+  if (isNamedPriceList(lines)) return true;
   return lines.length >= 3 && lines.filter(isBareNumber).length * 2 >= lines.length;
 }
 
