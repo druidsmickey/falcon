@@ -405,6 +405,12 @@ function parseLine(line, context) {
   return bet;
 }
 
+/** A time of day: "23H30", "23:30", "11.30pm", "9am". Never a bet. */
+const isTimeOfDay = line => /^\d{1,2}\s*(?:h|:)\s*[0-5]\d\s*(?:am|pm|hrs?)?$|^\d{1,2}[.]\s?[0-5]\d\s*(?:am|pm)$|^\d{1,2}\s*(?:am|pm)$/i.test(line.replace(/[*_~`]/g, '').trim());
+
+/** A price that changed: "5-5 now 2000", "race 5 horse 5 changed to 2000". It tells the odds, it is not a bet. */
+const isPriceChange = line => /\b(?:now|(?:changed|moved) to)\s*(?:is\s*)?\d/i.test(line.replace(/[*_~`]/g, ''));
+
 /** A line that is only a number: "200", "5k". It cannot say which horse, so it is never a bet. */
 const isBareNumber = line => /^\d+(?:\.\d+)?k?$/i.test(line.replace(/,/g, '').trim());
 
@@ -478,7 +484,7 @@ function parseBetMessage(text, context = emptyContext()) {
 
   const results = [];
   for (const line of joinTwoLineBets(rawLines)) {
-    if (isBareNumber(line)) continue;
+    if (isBareNumber(line) || isTimeOfDay(line) || isPriceChange(line)) continue;
     const bet = parseLine(line, context);
     if (bet === IGNORE) continue;
     if (bet) results.push({ ...bet, text: line });
