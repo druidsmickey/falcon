@@ -176,7 +176,9 @@ function readFigures(rest) {
   const figures = [];
   let last = 0;
   for (const found of rest.matchAll(NUMBER)) {
-    if (!SEPARATOR.test(rest.slice(last, found.index)) || (figures.length === 0 && found.index !== 0)) return null;
+    const between = rest.slice(last, found.index);
+    // a lone "h" is the horse mark of R2H3, never a separator: "23H00" is a time, not 23 and 00
+    if (!SEPARATOR.test(between) || between.trim() === 'h' || (figures.length === 0 && found.index !== 0)) return null;
     const books = found[0].endsWith('f');
     const text = books ? found[0].slice(0, -1) : found[0];
     const k = text.endsWith('k');
@@ -306,6 +308,9 @@ function nameEntry(name, explicitRace, context) {
  */
 function parseStrict(line, context) {
   let cleaned = line.toLowerCase().replace(/(\d),(?=\d)/g, '$1').replace(/\s+/g, ' ').trim();
+
+  // "r2h3 500x90" and "r6h4 @ 200x85": race 2 horse 3, race 6 horse 4
+  cleaned = cleaned.replace(/^r\s*(\d+)\s*h\s*(\d+)(?=\s|$)/, 'r$1 $2');
 
   let explicitRace = null;
   const label = /^r\s*(\d+)\s+(?=\S)/.exec(cleaned);
@@ -508,6 +513,9 @@ function looksLikeBet(entry) {
   const named = issues.some(i => /^no horse list to find|^".*" could be/.test(i));
   const hasHorse = (entry.horseNum !== null && entry.horseNum !== undefined) || named;
   const hasAmount = [entry.books, entry.stake, entry.amount].some(v => v !== null && v !== undefined);
+  // there is no horse 0 and no bet of 0, nor at a price of 0: "23H00" is a time
+  if (entry.horseNum !== null && entry.horseNum !== undefined && entry.horseNum < 1) return false;
+  if ([entry.books, entry.stake, entry.amount, entry.f500, entry.odds100, entry.rate].some(v => v === 0)) return false;
   return hasHorse && hasAmount;
 }
 
