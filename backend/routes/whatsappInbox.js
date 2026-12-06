@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const WhatsappContact = require('../models/whatsappContact');
 const inbox = require('../lib/whatsappInbox');
+const health = require('../lib/browserHealth');
 
 const router = express.Router();
 const validId = id => mongoose.Types.ObjectId.isValid(id);
@@ -50,7 +51,10 @@ router.get('/ai', async (req, res) => {
 
 router.put('/ai', async (req, res) => {
   try {
-    res.json(await inbox.saveAiSettings(req.body));
+    const saved = await inbox.saveAiSettings(req.body);
+    // the Read messages switch also opens and closes the browser of WhatsApp (see routes/whatsapp.js)
+    if (req.body && typeof req.body.reading === 'boolean') health.emit('reading', req.body.reading);
+    res.json(saved);
   } catch (error) {
     res.status(400).json({ error: error.message });
   }

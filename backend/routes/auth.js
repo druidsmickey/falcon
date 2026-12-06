@@ -129,6 +129,8 @@ router.post("/login", ...loginLimiters, async (req, res) => {
 
     // Purge meetings older than 6 days (fire-and-forget)
     purgeExpiredMeetings();
+    // a big WhatsApp browser is restarted at a login (see routes/whatsapp.js)
+    require("../lib/browserHealth").emit("login");
   } catch (error) {
     console.error("Login error:", error);
     res.status(500).json({ message: "Internal server error" });

@@ -116,6 +116,12 @@ When you press **Save** on a card, the player who sent the bet is answered at on
 
 **Nightly restart.** Every night at 23:00 server time (03:00 for you on the droplet, which runs on UTC) the browser of WhatsApp is closed the proper way and started again from the saved session, so no QR code should be asked. It keeps a browser that has been open for days from slowly using up the memory. Set `WHATSAPP_RESTART_HOUR=3` in `backend/.env` to change the hour (0 to 23, server time), or `WHATSAPP_RESTART_HOUR=off` to switch it off.
 
+**Memory watchdog.** WhatsApp Web grows the longer it stays open, most on a busy day, and a server with no memory left freezes. So:
+- Every minute the server looks at its free memory. Below 500 MB (`WHATSAPP_LOW_MEMORY_MB`, `off` to switch it off) the browser is restarted the same way as at night, with no QR code. A browser that was started less than 10 minutes ago is not restarted again (the memory is used by something else then); the log says so.
+- At a login the browser is restarted when it uses more than 700 MB (`WHATSAPP_LOGIN_RESTART_MB`, `off` to switch it off) and was started more than 3 hours ago. A small or recent browser is left alone, so the logins of every hour do nothing.
+- Switching **Read messages** off closes the browser and frees all its memory; switching it on starts it again from the saved session (about a minute, no QR code). While it is off, nothing is read and replies to players are not sent.
+- Each restart is written to the log with the reason and the figure that led to it (`Restart of the WhatsApp browser (...)`).
+
 ## AI second opinion (optional)
 
 **Claude (paid):** choose Service = Claude, paste an API key from console.anthropic.com (the API is billed per use, separately from a Claude subscription), and the model is claude-sonnet-5-5 (backup claude-haiku-5-5). Tick "The AI reads every line with a figure" so that every line goes to the AI, not only the unclear ones; the AI says which line each bet comes from, a line it finds no bet in keeps the rules reading (unless the rules could not read it), and everything it reads is still shown as unsure for you to confirm. With Claude the limits are 30 calls a minute and 500 a day, so a runaway cannot cost much; set a monthly spending limit in the Anthropic console as well.

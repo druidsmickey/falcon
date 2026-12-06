@@ -9,6 +9,7 @@ const WhatsappContact = require('../models/whatsappContact');
 const whatsappInbox = require('../lib/whatsappInbox');
 const { usableContacts, syncContacts } = require('../lib/contactSync');
 const { sessionExists, autostartEnabled, shouldReconnect, removeStaleLocks, restartHour, nextRestartAt } = require('../lib/whatsappAutostart');
+const health = require('../lib/browserHealth');
 
 let unreadSyncTimer = null;
 function stopUnreadSync() {
@@ -99,13 +100,21 @@ function clearAuthSession() {
 // Connect again by itself: after a restart of the server, and after the connection was lost.
 let reconnectTimer = null;
 let startRetries = 0; // failed starts since the last time WhatsApp was ready: at most 5 are tried again by themselves
+let browserStartedAt = Date.now(); // when the browser last became ready: how long it has been growing
 let browserDeaths = []; // when the browser died, for the last hour
 function scheduleReconnect(seconds = 30) {
   if (reconnectTimer || !autostartEnabled() || !sessionExists(authPath)) return;
   console.log(`WhatsApp will connect again in ${seconds} seconds`);
-  reconnectTimer = setTimeout(() => {
+  reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (!client && sessionExists(authPath)) initializeClient();
+    if (client || !sessionExists(authPath)) return;
+    // with Read messages switched off the browser stays closed (it uses a lot of memory and nothing is read anyway)
+    const reading = await whatsappInbox.isReading().catch(() => true);
+    if (!reading) {
+      console.log('Message reading is switched off: the WhatsApp browser stays closed');
+      return;
+    }
+    if (!client) initializeClient();
   }, seconds * 1000);
 }
 
@@ -218,6 +227,7 @@ function initializeClient() {
   client.on('ready', () => {
     console.log('✅ WhatsApp Client is ready!');
     startRetries = 0;
+    browserStartedAt = Date.now();
     // when the browser dies (it was killed, or crashed) no event tells the library: without this the tab keeps saying
     // "connected" and the bets stop arriving
     const browser = thisClient.pupBrowser;
@@ -660,22 +670,75 @@ router.delete('/contacts/:id', async (req, res) => {
   }
 });
 
-/**
- * Every night the browser of WhatsApp is closed the proper way (the session is saved) and started again from the saved
- * session, so no QR code is asked. A browser that stays open for days slowly uses more and more memory.
- */
-async function restartBrowser() {
-  if (!client || !isReady) return; // not connected: the reconnecting that is already going on does it
-  console.log('Nightly restart of the WhatsApp browser');
+/** Closes the browser of WhatsApp the proper way, so that the session is saved (no QR code is asked when it starts again). */
+async function closeBrowser() {
   const current = client;
   client = null;
   isReady = false;
   clientStatus = 'disconnected';
   qrCodeData = null;
   stopUnreadSync();
+  if (initializationTimeout) {
+    clearTimeout(initializationTimeout);
+    initializationTimeout = null;
+  }
+  if (!current) return;
   await Promise.race([current.destroy().catch(() => {}), new Promise(resolve => setTimeout(resolve, 20000))]);
+}
+
+/**
+ * The browser is closed and started again from the saved session, so no QR code is asked. A browser that stays open slowly
+ * uses more and more memory: it is restarted every night, when the server is nearly out of memory, and at a login when it
+ * has grown big. `reason` goes to the log, with the figures that led to it.
+ */
+async function restartBrowser(reason = 'nightly') {
+  if (!client || !isReady) return; // not connected: the reconnecting that is already going on does it
+  console.log(`Restart of the WhatsApp browser (${reason})`);
+  await closeBrowser();
   scheduleReconnect(10);
 }
+
+// Every minute: when the server is nearly out of memory the browser is restarted, before the server freezes
+const limits = health.limits();
+if (autostartEnabled() && limits.lowMb !== null) {
+  const watchdog = setInterval(() => {
+    if (!client || !isReady) return;
+    const availableMb = health.availableMemoryMb();
+    const action = health.watchdogAction({ availableMb, lowMb: limits.lowMb, sinceStartMs: Date.now() - browserStartedAt });
+    if (action === 'restart') restartBrowser(`only ${availableMb} MB of memory left`).catch(error => console.log('Restart of the WhatsApp browser failed:', error.message));
+    else if (action === 'warn') console.log(`Only ${availableMb} MB of memory left, but the WhatsApp browser was started a moment ago: not restarting it again`);
+  }, 60 * 1000);
+  if (typeof watchdog.unref === 'function') watchdog.unref();
+  console.log(`The WhatsApp browser is restarted when less than ${limits.lowMb} MB of memory is left`);
+}
+
+// A login: a browser that has grown big and was not started lately is restarted, so that the day starts with a small one.
+// Logins come every hour (the login lasts an hour), so a small or recent browser is left alone.
+health.on('login', async () => {
+  if (!client || !isReady || !autostartEnabled() || limits.bigMb === null) return;
+  const browserMb = health.browserMemoryMb(authPath);
+  const sinceStartMs = Date.now() - browserStartedAt;
+  if (health.loginAction({ browserMb, bigMb: limits.bigMb, sinceStartMs }) === 'restart') {
+    await restartBrowser(`login, the browser uses ${browserMb} MB`);
+  }
+});
+
+// The Read messages switch: off closes the browser (it frees all its memory), on starts it again from the saved session
+health.on('reading', async reading => {
+  if (!autostartEnabled()) return;
+  if (!reading) {
+    if (client) console.log('Message reading was switched off: closing the WhatsApp browser');
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    await closeBrowser();
+  } else if (!client && sessionExists(authPath)) {
+    console.log('Message reading was switched on: starting the WhatsApp browser');
+    startRetries = 0;
+    scheduleReconnect(2);
+  }
+});
 
 let nightlyTimer = null;
 function scheduleNightlyRestart() {
@@ -684,7 +747,7 @@ function scheduleNightlyRestart() {
   const at = nextRestartAt(hour);
   nightlyTimer = setTimeout(async () => {
     try {
-      await restartBrowser();
+      await restartBrowser('nightly');
     } catch (error) {
       console.log('Nightly restart of the WhatsApp browser failed:', error.message);
     }
