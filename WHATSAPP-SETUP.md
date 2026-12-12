@@ -118,6 +118,7 @@ When you press **Save** on a card, the player who sent the bet is answered at on
 
 **Memory watchdog.** WhatsApp Web grows the longer it stays open, most on a busy day, and a server with no memory left freezes. So:
 - Every minute the server looks at its free memory. Below 500 MB (`WHATSAPP_LOW_MEMORY_MB`, `off` to switch it off) the browser is restarted the same way as at night, with no QR code. A browser that was started less than 10 minutes ago is not restarted again (the memory is used by something else then); the log says so.
+- The same check restarts the browser when it uses more than 2200 MB itself (`WHATSAPP_MAX_BROWSER_MB`, `off` to switch it off), whatever the memory of the server, so that it never gets near the 4 GB of the server. The droplet also has 4 GB of swap (`/swapfile`, swappiness 10) as a safety net: a server that runs short then slows down instead of freezing.
 - At a login the browser is restarted when it uses more than 700 MB (`WHATSAPP_LOGIN_RESTART_MB`, `off` to switch it off) and was started more than 3 hours ago. A small or recent browser is left alone, so the logins of every hour do nothing.
 - Switching **Read messages** off closes the browser and frees all its memory; switching it on starts it again from the saved session (about a minute, no QR code). While it is off, nothing is read and replies to players are not sent.
 - Each restart is written to the log with the reason and the figure that led to it (`Restart of the WhatsApp browser (...)`).

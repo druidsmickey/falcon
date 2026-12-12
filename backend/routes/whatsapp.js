@@ -700,16 +700,19 @@ async function restartBrowser(reason = 'nightly') {
 
 // Every minute: when the server is nearly out of memory the browser is restarted, before the server freezes
 const limits = health.limits();
-if (autostartEnabled() && limits.lowMb !== null) {
+if (autostartEnabled() && (limits.lowMb !== null || limits.maxMb !== null)) {
   const watchdog = setInterval(() => {
     if (!client || !isReady) return;
     const availableMb = health.availableMemoryMb();
-    const action = health.watchdogAction({ availableMb, lowMb: limits.lowMb, sinceStartMs: Date.now() - browserStartedAt });
-    if (action === 'restart') restartBrowser(`only ${availableMb} MB of memory left`).catch(error => console.log('Restart of the WhatsApp browser failed:', error.message));
-    else if (action === 'warn') console.log(`Only ${availableMb} MB of memory left, but the WhatsApp browser was started a moment ago: not restarting it again`);
+    const browserMb = limits.maxMb === null ? null : health.browserMemoryMb(authPath);
+    const action = health.watchdogAction({ availableMb, lowMb: limits.lowMb, browserMb, maxMb: limits.maxMb, sinceStartMs: Date.now() - browserStartedAt });
+    if (action === 'none') return;
+    const why = browserMb !== null && limits.maxMb !== null && browserMb > limits.maxMb ? `the browser uses ${browserMb} MB` : `only ${availableMb} MB of memory left`;
+    if (action === 'restart') restartBrowser(why).catch(error => console.log('Restart of the WhatsApp browser failed:', error.message));
+    else console.log(`${why}, but the WhatsApp browser was started a moment ago: not restarting it again`);
   }, 60 * 1000);
   if (typeof watchdog.unref === 'function') watchdog.unref();
-  console.log(`The WhatsApp browser is restarted when less than ${limits.lowMb} MB of memory is left`);
+  console.log(`The WhatsApp browser is restarted when less than ${limits.lowMb} MB of memory is left or when it uses more than ${limits.maxMb} MB`);
 }
 
 // A login: a browser that has grown big and was not started lately is restarted, so that the day starts with a small one.

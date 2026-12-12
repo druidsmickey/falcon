@@ -22,7 +22,12 @@ function limit(value, fallback) {
  * this left. WHATSAPP_LOGIN_RESTART_MB (default 700): a login restarts the browser when it uses more than this.
  */
 function limits(env = process.env) {
-  return { lowMb: limit(env.WHATSAPP_LOW_MEMORY_MB, 500), bigMb: limit(env.WHATSAPP_LOGIN_RESTART_MB, 700) };
+  return {
+    lowMb: limit(env.WHATSAPP_LOW_MEMORY_MB, 500),
+    bigMb: limit(env.WHATSAPP_LOGIN_RESTART_MB, 700),
+    // WHATSAPP_MAX_BROWSER_MB (default 2200): the browser is restarted whenever it uses more than this, logged in or not
+    maxMb: limit(env.WHATSAPP_MAX_BROWSER_MB, 2200),
+  };
 }
 
 /** The memory the server still has for programs (MemAvailable), in MB; null when it cannot be read (not Linux). */
@@ -74,9 +79,14 @@ function browserMemoryMb(sessionPath) {
   }
 }
 
-/** Every minute: 'restart', 'warn' (low, but restarted a moment ago, so the cause is not the browser) or 'none'. */
-function watchdogAction({ availableMb, lowMb, sinceStartMs }) {
-  if (availableMb === null || availableMb === undefined || lowMb === null || availableMb >= lowMb) return 'none';
+/**
+ * Every minute: 'restart' when the server has little memory left or the browser itself has grown too big, 'warn' (the same, but
+ * it was started a moment ago, so restarting again would not help) or 'none'.
+ */
+function watchdogAction({ availableMb, lowMb, browserMb, maxMb, sinceStartMs }) {
+  const low = availableMb != null && lowMb != null && availableMb < lowMb;
+  const big = browserMb != null && maxMb != null && browserMb > maxMb;
+  if (!low && !big) return 'none';
   return sinceStartMs < WATCHDOG_GAP_MS ? 'warn' : 'restart';
 }
 

@@ -13,10 +13,10 @@ test('the memory left is read from /proc/meminfo, and nothing is made up when it
 });
 
 test('the limits can be set or switched off in the environment', () => {
-  assert.deepEqual(health.limits({}), { lowMb: 500, bigMb: 700 });
-  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: '650', WHATSAPP_LOGIN_RESTART_MB: '900' }), { lowMb: 650, bigMb: 900 });
-  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: 'off', WHATSAPP_LOGIN_RESTART_MB: 'off' }), { lowMb: null, bigMb: null });
-  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: 'abc' }), { lowMb: 500, bigMb: 700 });
+  assert.deepEqual(health.limits({}), { lowMb: 500, bigMb: 700, maxMb: 2200 });
+  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: '650', WHATSAPP_LOGIN_RESTART_MB: '900' }), { lowMb: 650, bigMb: 900, maxMb: 2200 });
+  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: 'off', WHATSAPP_LOGIN_RESTART_MB: 'off', WHATSAPP_MAX_BROWSER_MB: 'off' }), { lowMb: null, bigMb: null, maxMb: null });
+  assert.deepEqual(health.limits({ WHATSAPP_LOW_MEMORY_MB: 'abc' }), { lowMb: 500, bigMb: 700, maxMb: 2200 });
 });
 
 test('the watchdog restarts the browser when the memory is low, but not again and again', () => {
@@ -26,6 +26,18 @@ test('the watchdog restarts the browser when the memory is low, but not again an
   assert.equal(act(480, 2 * MIN), 'warn'); // it was started a moment ago: the browser is not what uses the memory
   assert.equal(act(null, 5 * 60 * MIN), 'none'); // not readable (not Linux)
   assert.equal(act(100, 5 * 60 * MIN, null), 'none'); // switched off
+});
+
+test('the watchdog also restarts a browser that has grown too big, whatever the memory of the server', () => {
+  const act = (browserMb, sinceStartMs, maxMb = 2200) => health.watchdogAction({ availableMb: 2000, lowMb: 500, browserMb, maxMb, sinceStartMs });
+  assert.equal(act(1900, 5 * 60 * MIN), 'none');
+  assert.equal(act(2300, 5 * 60 * MIN), 'restart');
+  assert.equal(act(2300, 3 * MIN), 'warn'); // just started: restarting again would not help
+  assert.equal(act(null, 5 * 60 * MIN), 'none'); // size not readable
+  assert.equal(act(9000, 5 * 60 * MIN, null), 'none'); // switched off
+  assert.equal(health.limits({}).maxMb, 2200);
+  assert.equal(health.limits({ WHATSAPP_MAX_BROWSER_MB: '1800' }).maxMb, 1800);
+  assert.equal(health.limits({ WHATSAPP_MAX_BROWSER_MB: 'off' }).maxMb, null);
 });
 
 test('a login restarts a big browser, but never a small one, nor one that was started lately', () => {
